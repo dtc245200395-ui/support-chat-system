@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tra cứu Lịch sử Hội thoại - REST API</title>
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>History Lookup • Tra cứu lịch sử hội thoại</span>
+    </div>
+    <nav class="nav-links">
+      <a class="nav-link" href="/">Tổng quan</a>
+      <a class="nav-link" href="/customer.html">Khách hàng</a>
+      <a class="nav-link" href="/agent.html">Nhân viên</a>
+      <a class="nav-link active" href="/history.html">Lịch sử hội thoại</a>
+    </nav>
+  </header>
+
+  <main class="container grid-2">
+    <section class="card">
+      <div class="row-between" style="margin-bottom: 12px;">
+        <h2 style="margin: 0;">Danh sách phiên</h2>
+        <button class="btn btn-outline btn-sm" id="btnReload">Tải lại</button>
+      </div>
+
+      <div class="tabs">
+        <button class="tab-btn active" data-status="Closed">Đã đóng (Closed)</button>
+        <button class="tab-btn" data-status="Active">Active</button>
+        <button class="tab-btn" data-status="Waiting">Waiting</button>
+        <button class="tab-btn" data-status="">Tất cả</button>
+      </div>
+
+      <div id="conversationList" class="session-list">
+        <div class="muted">Đang tải...</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div id="detailPlaceholder" class="muted">
+        Chọn một hội thoại bên trái để gọi <code>GET /conversations/{id}</code> và <code>GET /conversations/{id}/messages</code>.
+      </div>
+
+      <div id="detailContent" style="display: none;">
+        <div class="row-between" style="margin-bottom: 10px; flex-wrap: wrap;">
+          <div>
+            <h2 id="detailTitle" style="margin-bottom: 4px;"></h2>
+            <div class="muted mono" id="detailId"></div>
+          </div>
+          <span id="detailStatus"></span>
+        </div>
+
+        <div class="stat-grid" id="historyStats"></div>
+
+        <h3>Người tham gia (Participants)</h3>
+        <div id="participantsList" style="margin-bottom: 16px;" class="muted"></div>
+
+        <h3>Nội dung tin nhắn (Lưu bất đồng bộ bởi History Worker)</h3>
+        <div id="transcriptList" class="chat-messages" style="max-height: 440px; border: 1px solid var(--border); border-radius: 10px; padding: 14px; background: var(--bg);"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/js/common.js"></script>
+  <script>
+    let selectedStatus = 'Closed';
+    let selectedId = null;
+
+    async function loadList() {
+      const listEl = document.getElementById('conversationList');
+      try {
+        const query = selectedStatus ? `?status=${selectedStatus}` : '';
+        const items = await SupportChatUi.apiRequest(`/conversations${query}`);
+
+        if (items.length === 0) {
+          listEl.innerHTML = '<div class="muted">Chưa có hội thoại nào ở trạng thái này.</div>';
+          return;
+        }
+
+        listEl.innerHTML = items.map(c => `
+          <div class="session-item ${selectedId === c.id ? 'selected' : ''}" data-id="${c.id}">
+            <div class="row-between" style="margin-bottom: 6px;">
+              <strong>${SupportChatUi.escapeHtml(c.title)}</strong>
+              ${SupportChatUi.statusBadge(c.status)}
+            </div>
+            <div class="muted" style="font-size: 0.82rem;">
+              KH: ${SupportChatUi.escapeHtml(c.customerName)} • NV: ${SupportChatUi.escapeHtml(c.agentName || 'Chưa có')}
+            </div>
+            <div class="muted" style="font-size: 0.78rem; margin-top: 4px;">
+              Tin nhắn: ${c.totalMessages} ${c.durationSeconds != null ? `• Thời lượng: ${c.durationSeconds}s` : ''}
+            </div>
+          </div>
+        `).join('');
+
+        listEl.querySelectorAll('.session-item').forEach(el => {
+          el.addEventListener('click', () => loadDetail(el.dataset.id));
+        });
+      } catch (err) {
+        listEl.innerHTML = `<div class="alert alert-error">${SupportChatUi.escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    async function loadDetail(id) {
+      selectedId = id;
+      loadList();
+
+      const detail = await SupportChatUi.apiRequest(`/conversations/${id}`);
+      const messages = await SupportChatUi.apiRequest(`/conversations/${id}/messages`);
+
+      document.getElementById('detailPlaceholder').style.display = 'none';
+      document.getElementById('detailContent').style.display = 'block';
+
+      document.getElementById('detailTitle').textContent = detail.title;
+      document.getElementById('detailId').textContent = `Conversation ID: ${detail.id}`;
+      document.getElementById('detailStatus').innerHTML = SupportChatUi.statusBadge(detail.status);
+
+      const h = detail.history;
+      document.getElementById('historyStats').innerHTML = `
+        <div class="stat-card">
+          <div class="muted">Tổng tin nhắn</div>
+          <div class="stat-value">${h ? h.totalMessages : messages.length}</div>
+        </div>
+        <div class="stat-card">
+          <div class="muted">KH / NV gửi</div>
+          <div class="stat-value">${h ? `${h.customerMessageCount} / ${h.agentMessageCount}` : '—'}</div>
+        </div>
+        <div class="stat-card">
+          <div class="muted">Thời gian chờ (s)</div>
+          <div class="stat-value">${h && h.waitTimeSeconds != null ? `${h.waitTimeSeconds}s` : '—'}</div>
+        </div>
+        <div class="stat-card">
+          <div class="muted">Tổng thời lượng (s)</div>
+          <div class="stat-value">${h && h.durationSeconds != null ? `${h.durationSeconds}s` : '—'}</div>
+        </div>
+      `;
+
+      document.getElementById('participantsList').innerHTML = detail.participants.map(p => `
+        <div style="margin-bottom: 4px;">
+          • <strong>${SupportChatUi.escapeHtml(p.displayName)}</strong> (${p.role}) —
+          Tham gia: ${SupportChatUi.formatTime(p.joinedAt)}
+          ${p.leftAt ? ` | Rời lúc: ${SupportChatUi.formatTime(p.leftAt)}` : ''}
+        </div>
+      `).join('');
+
+      const transcript = document.getElementById('transcriptList');
+      if (messages.length === 0) {
+        transcript.innerHTML = '<div class="msg-system">Chưa có tin nhắn nào được History Worker lưu cho phiên này.</div>';
+      } else {
+        transcript.innerHTML = messages.map(m => {
+          const isAgent = m.senderRole === 'Agent';
+          return `
+            <div class="msg ${isAgent ? 'msg-self' : 'msg-other'}">
+              <div class="msg-meta">
+                <strong>${SupportChatUi.escapeHtml(m.senderName)} (${m.senderRole})</strong>
+                <span>Gửi: ${SupportChatUi.formatShortTime(m.sentAt)} • Lưu: ${SupportChatUi.formatShortTime(m.persistedAt)}</span>
+              </div>
+              <div>${SupportChatUi.escapeHtml(m.content)}</div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        selectedStatus = btn.dataset.status;
+        loadList();
+      });
+    });
+
+    document.getElementById('btnReload').addEventListener('click', loadList);
+    loadList();
+  </script>
+</body>
+</html>

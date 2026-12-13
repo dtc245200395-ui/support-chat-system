@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agent Client - Nhân viên Tư vấn</title>
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>Agent Client • Nhân viên tư vấn</span>
+    </div>
+    <nav class="nav-links">
+      <a class="nav-link" href="/">Tổng quan</a>
+      <a class="nav-link" href="/customer.html">Khách hàng</a>
+      <a class="nav-link active" href="/agent.html">Nhân viên</a>
+      <a class="nav-link" href="/history.html">Lịch sử hội thoại</a>
+    </nav>
+  </header>
+
+  <main class="container grid-2">
+    <section class="card">
+      <div class="row-between" style="margin-bottom: 12px;">
+        <h2 style="margin: 0;">Thông tin nhân viên</h2>
+        <span class="badge badge-info" id="lobbyStatus">Chưa trực tuyến</span>
+      </div>
+      <div id="errorBox" class="alert alert-error" style="display: none;"></div>
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px;">
+        <div>
+          <label for="agentId">Mã nhân viên</label>
+          <input id="agentId" value="agent-01" />
+        </div>
+        <div>
+          <label for="agentName">Tên nhân viên</label>
+          <input id="agentName" value="Trần Minh Quân" />
+        </div>
+      </div>
+
+      <div class="row-between" style="margin-bottom: 12px;">
+        <h3 style="margin: 0;">Danh sách phiên hỗ trợ</h3>
+        <button class="btn btn-outline btn-sm" id="btnRefresh">Làm mới</button>
+      </div>
+
+      <div class="tabs">
+        <button class="tab-btn active" data-filter="open">Chờ &amp; Đang chat</button>
+        <button class="tab-btn" data-filter="Waiting">Waiting</button>
+        <button class="tab-btn" data-filter="Active">Active</button>
+      </div>
+
+      <div id="sessionsList" class="session-list">
+        <div class="muted">Đang tải danh sách phiên...</div>
+      </div>
+    </section>
+
+    <section class="card chat-box">
+      <div class="chat-header">
+        <div>
+          <h2 id="chatTitle" style="margin-bottom: 4px;">Chọn một phiên để hỗ trợ</h2>
+          <div class="muted mono" id="chatGroupInfo">SignalR Group: —</div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <span id="statusBadgeContainer"></span>
+          <button id="btnJoinSession" class="btn btn-success btn-sm" style="display: none;">
+            Tiếp nhận phiên (Waiting → Active)
+          </button>
+          <button id="btnCloseSession" class="btn btn-danger btn-sm" style="display: none;">
+            Đóng phiên hỗ trợ
+          </button>
+        </div>
+      </div>
+
+      <div id="messagesList" class="chat-messages">
+        <div class="msg-system">Chọn phiên đang chờ (Waiting) ở cột bên trái để tiếp nhận và chat realtime.</div>
+      </div>
+
+      <div id="typingIndicator" class="typing-indicator"></div>
+
+      <form id="sendForm" class="chat-input-bar">
+        <input id="messageInput" placeholder="Nhập phản hồi cho khách hàng..." disabled autocomplete="off" />
+        <button type="submit" class="btn btn-primary" id="btnSend" disabled>Gửi</button>
+      </form>
+    </section>
+  </main>
+
+  <script src="/lib/signalr/signalr.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/@microsoft/signalr@8.0.7/dist/browser/signalr.min.js'"></script>
+  <script src="/js/common.js"></script>
+  <script>
+    let connection = null;
+    let allConversations = [];
+    let currentFilter = 'open';
+    let activeConversation = null;
+    let joinedGroupId = null;
+    let typingTimeout = null;
+    const renderedIds = new Set();
+
+    const errorBox = document.getElementById('errorBox');
+    const sessionsList = document.getElementById('sessionsList');
+    const messagesList = document.getElementById('messagesList');
+    const messageInput = document.getElementById('messageInput');
+    const btnSend = document.getElementById('btnSend');
+    const btnJoin = document.getElementById('btnJoinSession');
+    const btnClose = document.getElementById('btnCloseSession');
+    const typingIndicator = document.getElementById('typingIndicator');
+
+    function showError(msg) {
+      errorBox.textContent = msg;
+      errorBox.style.display = msg ? 'block' : 'none';
+    }
+
+    function appendSystemMessage(text) {
+      const div = document.createElement('div');
+      div.className = 'msg-system';
+      div.textContent = text;
+      messagesList.appendChild(div);
+      messagesList.scrollTop = messagesList.scrollHeight;
+    }
+
+    function appendChatMessage(msg) {
+      const id = msg.messageId || msg.id;
+      if (id && renderedIds.has(id)) return;
+      if (id) renderedIds.add(id);
+
+      const isSelf = (msg.senderRole || '').toLowerCase() === 'agent';
+      const div = document.createElement('div');
+      div.className = `msg ${isSelf ? 'msg-self' : 'msg-other'}`;
+      div.innerHTML = `
+        <div class="msg-meta">
+          <strong>${SupportChatUi.escapeHtml(msg.senderName)} (${SupportChatUi.escapeHtml(msg.senderRole)})</strong>
+          <span>${SupportChatUi.formatShortTime(msg.sentAt)}</span>
+        </div>
+        <div>${SupportChatUi.escapeHtml(msg.content)}</div>
+      `;
+      messagesList.appendChild(div);
+      messagesList.scrollTop = messagesList.scrollHeight;
+    }
+
+    async function loadSessions() {
+      try {
+        allConversations = await SupportChatUi.apiRequest('/conversations');
+        renderSessionsList();
+      } catch (err) {
+        showError(err.message);
+      }
+    }
+
+    function renderSessionsList() {
+      const filtered = allConversations.filter(c => {
+        if (currentFilter === 'open') return c.status === 'Waiting' || c.status === 'Active';
+        return c.status === currentFilter;
+      });
+
+      if (filtered.length === 0) {
+        sessionsList.innerHTML = '<div class="muted">Không có phiên nào trong mục này.</div>';
+        return;
+      }
+
+      sessionsList.innerHTML = filtered.map(c => `
+        <div class="session-item ${activeConversation && activeConversation.id === c.id ? 'selected' : ''}" data-id="${c.id}">
+          <div class="row-between" style="margin-bottom: 6px;">
+            <strong>${SupportChatUi.escapeHtml(c.title)}</strong>
+            ${SupportChatUi.statusBadge(c.status)}
+          </div>
+          <div class="muted" style="font-size: 0.82rem;">
+            KH: ${SupportChatUi.escapeHtml(c.customerName)}
+            ${c.agentName ? ` • NV: ${SupportChatUi.escapeHtml(c.agentName)}` : ''}
+          </div>
+          <div class="muted" style="font-size: 0.76rem; margin-top: 4px;">
+            ${SupportChatUi.formatTime(c.createdAt)} • ${c.totalMessages} tin nhắn
+          </div>
+        </div>
+      `).join('');
+
+      sessionsList.querySelectorAll('.session-item').forEach(el => {
+        el.addEventListener('click', () => selectConversation(el.dataset.id));
+      });
+    }
+
+    function renderActiveHeader() {
+      if (!activeConversation) return;
+      document.getElementById('chatTitle').textContent = `${activeConversation.title} (${activeConversation.customerName})`;
+      document.getElementById('chatGroupInfo').textContent = `SignalR Group: conversation-${activeConversation.id}`;
+      document.getElementById('statusBadgeContainer').innerHTML = SupportChatUi.statusBadge(activeConversation.status);
+
+      const isWaiting = activeConversation.status === 'Waiting';
+      const isActive = activeConversation.status === 'Active';
+
+      btnJoin.style.display = isWaiting ? 'inline-flex' : 'none';
+      btnClose.style.display = isActive ? 'inline-flex' : 'none';
+      messageInput.disabled = !isActive;
+      btnSend.disabled = !isActive;
+    }
+
+    async function selectConversation(conversationId) {
+      showError('');
+      try {
+        if (joinedGroupId && joinedGroupId !== conversationId && connection) {
+          await connection.invoke('LeaveConversationGroup', joinedGroupId, document.getElementById('agentName').value.trim());
+          joinedGroupId = null;
+        }
+
+        activeConversation = await SupportChatUi.apiRequest(`/conversations/${conversationId}`);
+        const messages = await SupportChatUi.apiRequest(`/conversations/${conversationId}/messages`);
+
+        renderedIds.clear();
+        messagesList.innerHTML = '';
+
+        if (messages.length === 0) {
+          appendSystemMessage(
+            activeConversation.status === 'Waiting'
+              ? 'Phiên đang ở trạng thái Waiting. Nhấn "Tiếp nhận phiên" để tham gia hỗ trợ.'
+              : 'Chưa có tin nhắn nào được lưu.'
+          );
+        } else {
+          messages.forEach(appendChatMessage);
+        }
+
+        if (activeConversation.status === 'Active' && connection) {
+          const agentId = document.getElementById('agentId').value.trim();
+          const agentName = document.getElementById('agentName').value.trim();
+          await connection.invoke('JoinConversationGroup', activeConversation.id, agentId, agentName, 'Agent');
+          joinedGroupId = activeConversation.id;
+        }
+
+        renderActiveHeader();
+        renderSessionsList();
+      } catch (err) {
+        showError(err.message);
+      }
+    }
+
+    btnJoin.addEventListener('click', async () => {
+      if (!activeConversation || !connection) return;
+      showError('');
+      try {
+        const agentId = document.getElementById('agentId').value.trim();
+        const agentName = document.getElementById('agentName').value.trim();
+        const updated = await connection.invoke('JoinConversationAsAgent', activeConversation.id, agentId, agentName);
+        activeConversation = updated;
+        joinedGroupId = updated.id;
+        renderActiveHeader();
+        appendSystemMessage(`Bạn (${agentName}) đã tiếp nhận phiên này. Trạng thái: Active.`);
+        await loadSessions();
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    btnClose.addEventListener('click', async () => {
+      if (!activeConversation) return;
+      showError('');
+      try {
+        const reason = prompt('Lý do kết thúc phiên hỗ trợ:', 'Đã giải quyết xong yêu cầu của khách hàng');
+        if (reason === null) return;
+
+        const updated = await SupportChatUi.apiRequest(`/conversations/${activeConversation.id}/close`, {
+          method: 'POST',
+          body: JSON.stringify({
+            closedBy: document.getElementById('agentName').value.trim(),
+            closedByRole: 'Agent',
+            reason
+          })
+        });
+
+        activeConversation = updated;
+        renderActiveHeader();
+        appendSystemMessage(`Phiên hỗ trợ đã đóng (${updated.closeReason}). Sự kiện kết thúc đã được phát vào RabbitMQ.`);
+        await loadSessions();
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    document.getElementById('sendForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!activeConversation || !connection) return;
+      const content = messageInput.value.trim();
+      if (!content) return;
+
+      try {
+        showError('');
+        await connection.invoke(
+          'SendMessage',
+          activeConversation.id,
+          document.getElementById('agentId').value.trim(),
+          document.getElementById('agentName').value.trim(),
+          'Agent',
+          content
+        );
+        messageInput.value = '';
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    messageInput.addEventListener('input', () => {
+      if (!activeConversation || !connection || activeConversation.status !== 'Active') return;
+      connection.invoke('SendTyping', activeConversation.id, document.getElementById('agentName').value.trim(), 'Agent').catch(() => {});
+    });
+
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        currentFilter = btn.dataset.filter;
+        renderSessionsList();
+      });
+    });
+
+    document.getElementById('btnRefresh').addEventListener('click', loadSessions);
+
+    async function initAgentHub() {
+      try {
+        connection = SupportChatUi.buildHubConnection();
+
+        connection.on('ConversationCreated', () => loadSessions());
+        connection.on('ConversationUpdated', (conv) => {
+          loadSessions();
+          if (activeConversation && conv.id === activeConversation.id) {
+            activeConversation = conv;
+            renderActiveHeader();
+          }
+        });
+
+        connection.on('ReceiveMessage', (msg) => {
+          if (!activeConversation || msg.conversationId !== activeConversation.id) return;
+          typingIndicator.textContent = '';
+          appendChatMessage(msg);
+        });
+
+        connection.on('ConversationClosed', (conv) => {
+          if (activeConversation && conv.id === activeConversation.id) {
+            activeConversation = conv;
+            renderActiveHeader();
+            appendSystemMessage(`Phiên hỗ trợ đã kết thúc (${conv.closeReason || 'Đã đóng'}).`);
+          }
+          loadSessions();
+        });
+
+        connection.on('UserTyping', (info) => {
+          if (!activeConversation || info.conversationId !== activeConversation.id) return;
+          typingIndicator.textContent = `${info.displayName} đang nhập tin nhắn...`;
+          clearTimeout(typingTimeout);
+          typingTimeout = setTimeout(() => { typingIndicator.textContent = ''; }, 2000);
+        });
+
+        await connection.start();
+        await connection.invoke(
+          'JoinAgentsLobby',
+          document.getElementById('agentId').value.trim(),
+          document.getElementById('agentName').value.trim()
+        );
+        document.getElementById('lobbyStatus').textContent = 'Trực tuyến (SignalR)';
+        document.getElementById('lobbyStatus').className = 'badge badge-active';
+      } catch (err) {
+        showError(`Không thể kết nối SignalR Hub: ${err.message}`);
+      }
+    }
+
+    loadSessions();
+    initAgentHub();
+  </script>
+</body>
+</html>

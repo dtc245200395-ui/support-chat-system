@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hệ thống Chat Hỗ trợ Trực tuyến - Đề tài 16</title>
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot" id="healthDot"></span>
+      <span>SupportChat • Đề tài 16 (Hệ thống phân tán)</span>
+    </div>
+    <nav class="nav-links">
+      <a class="nav-link active" href="/">Tổng quan</a>
+      <a class="nav-link" href="/customer.html">Khách hàng (Customer)</a>
+      <a class="nav-link" href="/agent.html">Nhân viên (Agent)</a>
+      <a class="nav-link" href="/history.html">Lịch sử hội thoại</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <div class="card" style="margin-bottom: 20px;">
+      <div class="row-between" style="flex-wrap: wrap;">
+        <div>
+          <h1>Hệ thống Chat Hỗ trợ Trực tuyến</h1>
+          <p class="muted">SignalR Realtime Hub • ASP.NET Core Chat Service • RabbitMQ Event Bus • History Worker • PostgreSQL</p>
+        </div>
+        <span class="badge badge-info" id="healthStatus">Đang kiểm tra kết nối...</span>
+      </div>
+
+      <div class="stat-grid" id="summaryStats">
+        <div class="stat-card">
+          <div class="muted">Đang chờ (Waiting)</div>
+          <div class="stat-value" style="color: #fbbf24;" id="statWaiting">-</div>
+        </div>
+        <div class="stat-card">
+          <div class="muted">Đang hỗ trợ (Active)</div>
+          <div class="stat-value" style="color: #4ade80;" id="statActive">-</div>
+        </div>
+        <div class="stat-card">
+          <div class="muted">Đã kết thúc (Closed)</div>
+          <div class="stat-value" style="color: #cbd5e1;" id="statClosed">-</div>
+        </div>
+        <div class="stat-card">
+          <div class="muted">Tổng số phiên</div>
+          <div class="stat-value" id="statTotal">-</div>
+        </div>
+      </div>
+
+      <pre class="arch-pre">Customer Client  &lt;---&gt;  SignalR Hub (Groups: conversation-{id})  &lt;---&gt;  Agent Client
+                                        |
+                                        v
+                          Chat Service (REST API)  ---&gt;  PostgreSQL (conversations, participants)
+                                        |
+                                        v
+                     RabbitMQ (Topic Exchange + DLQ)  ---&gt;  History Worker (Idempotent Consumer)
+                                                                      |
+                                                                      v
+                                                        PostgreSQL (messages, conversation_histories)</pre>
+    </div>
+
+    <div class="grid-3">
+      <div class="card">
+        <h2>1. Khách hàng (Customer Client)</h2>
+        <p class="muted" style="margin-bottom: 16px;">
+          Tạo phiên hỗ trợ mới (<code>Waiting</code>), kết nối SignalR theo nhóm phiên và chat thời gian thực với nhân viên.
+        </p>
+        <a class="btn btn-primary" href="/customer.html" target="_blank">Mở giao diện Khách hàng ↗</a>
+      </div>
+
+      <div class="card">
+        <h2>2. Nhân viên (Agent Client)</h2>
+        <p class="muted" style="margin-bottom: 16px;">
+          Theo dõi hàng đợi phiên <code>Waiting</code> theo thời gian thực, tiếp nhận phiên (<code>Active</code>), chat và đóng phiên (<code>Closed</code>).
+        </p>
+        <a class="btn btn-success" href="/agent.html" target="_blank">Mở giao diện Nhân viên ↗</a>
+      </div>
+
+      <div class="card">
+        <h2>3. Tra cứu lịch sử (REST API)</h2>
+        <p class="muted" style="margin-bottom: 16px;">
+          Tra cứu các phiên đã kết thúc, xem tin nhắn đã được <code>History Worker</code> lưu bất đồng bộ và thống kê thời lượng.
+        </p>
+        <a class="btn btn-outline" href="/history.html">Mở trang Tra cứu lịch sử</a>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top: 20px;">
+      <h2>Công cụ kiểm tra khi bảo vệ đồ án</h2>
+      <div style="display: flex; gap: 12px; flex-wrap: wrap; margin-top: 10px;">
+        <a class="btn btn-outline btn-sm" href="/openapi/v1.json" target="_blank">OpenAPI Spec (/openapi/v1.json) ↗</a>
+        <a class="btn btn-outline btn-sm" href="/conversations" target="_blank">GET /conversations ↗</a>
+        <a class="btn btn-outline btn-sm" href="http://localhost:15672" target="_blank">RabbitMQ Management UI (:15672) ↗</a>
+      </div>
+    </div>
+  </main>
+
+  <script src="/js/common.js"></script>
+  <script>
+    async function loadOverview() {
+      try {
+        const health = await SupportChatUi.apiRequest('/health');
+        document.getElementById('healthStatus').textContent = `${health.service}: ${health.status}`;
+        const conversations = await SupportChatUi.apiRequest('/conversations');
+        document.getElementById('statWaiting').textContent = conversations.filter(c => c.status === 'Waiting').length;
+        document.getElementById('statActive').textContent = conversations.filter(c => c.status === 'Active').length;
+        document.getElementById('statClosed').textContent = conversations.filter(c => c.status === 'Closed').length;
+        document.getElementById('statTotal').textContent = conversations.length;
+      } catch (err) {
+        document.getElementById('healthStatus').textContent = 'Lỗi kết nối API';
+        document.getElementById('healthDot').style.background = '#ef4444';
+      }
+    }
+    loadOverview();
+  </script>
+</body>
+</html>
