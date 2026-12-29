@@ -1,134 +1,82 @@
 using Microsoft.AspNetCore.SignalR;
-using SupportChat.Api.Models;
 using SupportChat.Api.Services;
+using SupportChat.Contracts.Dtos;
+using SupportChat.Contracts.Enums;
 
 namespace SupportChat.Api.Hubs;
 
-public sealed class ChatHub(
-    IChatService chatService,
-    ILogger<ChatHub> logger
-) : Hub
+public sealed class ChatHub(IChatService chatService, IAutoReplyService autoReply, ILogger<ChatHub> logger) : Hub
 {
     public const string AgentsLobbyGroup = "agents-lobby";
 
-    public static string GetConversationGroupName(Guid conversationId) => $"conversation-{conversationId}";
+    public static string GetConversationGroup(Guid conversationId) => $"conversation:{conversationId:D}";
 
-    public async Task JoinAgentsLobby(string agentId, string agentName)
+    public async Task JoinConversationGroup(Guid conversationId)
+    {
+        var groupName = GetConversationGroup(conversationId);
+        await Groups.AddToGroupAsync(Context.ConnectionId, groupName);
+        logger.LogDebug("Connection {ConnectionId} joined group {Group}", Context.ConnectionId, groupName);
+    }
+
+    public async Task LeaveConversationGroup(Guid conversationId)
+    {
+        var groupName = GetConversationGroup(conversationId);
+        await Groups.RemoveFromGroupAsync(Context.ConnectionId, groupName);
+        logger.LogDebug("Connection {ConnectionId} left group {Group}", Context.ConnectionId, groupName);
+    }
+
+    public async Task JoinAgentsLobby()
     {
         await Groups.AddToGroupAsync(Context.ConnectionId, AgentsLobbyGroup);
-        logger.LogInformation("Agent {AgentName} ({AgentId}) joined agents lobby on connection {ConnectionId}",
-            agentName, agentId, Context.ConnectionId);
+        logger.LogDebug("Connection {ConnectionId} joined agents lobby", Context.ConnectionId);
     }
 
-    public async Task LeaveAgentsLobby()
-    {
-        await Groups.RemoveFromGroupAsync(Context.ConnectionId, AgentsLobbyGroup);
-    }
-
-    public async Task JoinConversationGroup(Guid conversationId, string userId, string displayName, string role)
-    {
-        var groupName = GetConversationGroupName(conversationId);
-        await Groups.AddToGroupAsync(Context.ConnectionId, groupName);
-
-        logger.LogInformation(
-            "Connection {ConnectionId} ({Role}: {DisplayName}/{UserId}) joined SignalR group {GroupName}",
-            Context.ConnectionId, role, displayName, userId, groupName);
-
-        await Clients.Group(groupName).SendAsync("ParticipantJoinedGroup", new
-        {
-            ConversationId = conversationId,
-            UserId = userId,
-            DisplayName = displayName,
-            Role = role,
-            Timestamp = DateTime.UtcNow
-        });
-    }
-
-    public async Task LeaveConversationGroup(Guid conversationId, string displayName)
-    {
-        var groupName = GetConversationGroupName(conversationId);
-        await Groups.RemoveFromGroupAsync(Context.ConnectionId, groupName);
-
-        await Clients.Group(groupName).SendAsync("ParticipantLeftGroup", new
-        {
-            ConversationId = conversationId,
-            DisplayName = displayName,
-            Timestamp = DateTime.UtcNow
-        });
-    }
-
-    public async Task<ConversationDetailDto> JoinConversationAsAgent(Guid conversationId, string agentId, string agentName)
-    {
-        var result = await chatService.JoinConversationAsync(
-            conversationId,
-            new JoinConversationRequest(agentId, agentName));
-
-        if (!result.IsSuccess || result.Data is null)
-        {
-            throw new HubException(result.ErrorMessage ?? "Không thể tham gia phiên hỗ trợ.");
-        }
-
-        var groupName = GetConversationGroupName(conversationId);
-        await Groups.AddToGroupAsync(Context.ConnectionId, groupName);
-
-        await Clients.Group(groupName).SendAsync("AgentJoined", result.Data);
-        await Clients.Group(AgentsLobbyGroup).SendAsync("ConversationUpdated", result.Data);
-
-        return result.Data;
-    }
-
-    public async Task<RealtimeMessageDto> SendMessage(
+    public async Task<MessageDto> SendMessage(
         Guid conversationId,
         string senderId,
         string senderName,
         string senderRole,
         string content)
     {
-        var result = await chatService.DispatchRealtimeMessageAsync(
-            new SendMessagePayload(conversationId, senderId, senderName, senderRole, content));
-
-        if (!result.IsSuccess || result.Data is null)
+        if (!Enum.TryParse<ParticipantRole>(senderRole, ignoreCase: true, out var parsedRole))
         {
-            throw new HubException(result.ErrorMessage ?? "Không thể gửi tin nhắn.");
+            parsedRole = ParticipantRole.Customer;
         }
 
-        var groupName = GetConversationGroupName(conversationId);
-        await Clients.Group(groupName).SendAsync("ReceiveMessage", result.Data);
-
-        return result.Data;
-    }
-
-    public async Task SendTyping(Guid conversationId, string displayName, string role)
-    {
-        var groupName = GetConversationGroupName(conversationId);
-        await Clients.OthersInGroup(groupName).SendAsync("UserTyping", new
-        {
-            ConversationId = conversationId,
-            DisplayName = displayName,
-            Role = role,
-            Timestamp = DateTime.UtcNow
-        });
-    }
-
-    public async Task<ConversationDetailDto> CloseConversation(
-        Guid conversationId,
-        string closedBy,
-        string closedByRole,
-        string? reason = null)
-    {
-        var result = await chatService.CloseConversationAsync(
+        var message = await chatService.SendMessageAsync(
             conversationId,
-            new CloseConversationRequest(closedBy, closedByRole, reason));
+            new SendMessageRequest(senderId, senderName, parsedRole, content));
 
-        if (!result.IsSuccess || result.Data is null)
+        await Clients.Group(GetConversationGroup(conversationId))
+            .SendAsync("ReceiveMessage", message);
+
+        await Clients.Group(AgentsLobbyGroup)
+            .SendAsync("ConversationActivity", new
+            {
+                conversationId,
+                lastMessagePreview = message.Content.Length > 100 ? message.Content[..97] + "..." : message.Content,
+                sentAt = message.SentAt,
+                senderName = message.SenderName,
+                senderRole = message.SenderRole.ToString()
+            });
+
+        if (parsedRole == ParticipantRole.Customer)
         {
-            throw new HubException(result.ErrorMessage ?? "Không thể đóng phiên hỗ trợ.");
+            autoReply.Queue(conversationId, content);
         }
 
-        var groupName = GetConversationGroupName(conversationId);
-        await Clients.Group(groupName).SendAsync("ConversationClosed", result.Data);
-        await Clients.Group(AgentsLobbyGroup).SendAsync("ConversationUpdated", result.Data);
+        return message;
+    }
 
-        return result.Data;
+    public async Task SendTyping(Guid conversationId, string senderName, string senderRole, bool isTyping)
+    {
+        await Clients.OthersInGroup(GetConversationGroup(conversationId))
+            .SendAsync("UserTyping", new
+            {
+                conversationId,
+                senderName,
+                senderRole,
+                isTyping
+            });
     }
 }

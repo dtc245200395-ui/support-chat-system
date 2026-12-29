@@ -1,37 +1,18 @@
-using SupportChat.Api.Models;
-using SupportChat.Data.Enums;
+using SupportChat.Contracts.Dtos;
+using SupportChat.Contracts.Enums;
 
 namespace SupportChat.Api.Services;
 
 public interface IChatService
 {
-    Task<ServiceResult<ConversationDetailDto>> CreateConversationAsync(
-        CreateConversationRequest request,
-        CancellationToken cancellationToken = default);
-
-    Task<ServiceResult<ConversationDetailDto>> JoinConversationAsync(
-        Guid conversationId,
-        JoinConversationRequest request,
-        CancellationToken cancellationToken = default);
-
-    Task<ServiceResult<RealtimeMessageDto>> DispatchRealtimeMessageAsync(
-        SendMessagePayload payload,
-        CancellationToken cancellationToken = default);
-
-    Task<ServiceResult<ConversationDetailDto>> CloseConversationAsync(
-        Guid conversationId,
-        CloseConversationRequest request,
-        CancellationToken cancellationToken = default);
-
-    Task<IReadOnlyList<ConversationSummaryDto>> GetConversationsAsync(
-        ConversationStatus? status = null,
-        CancellationToken cancellationToken = default);
-
-    Task<ServiceResult<ConversationDetailDto>> GetConversationByIdAsync(
-        Guid conversationId,
-        CancellationToken cancellationToken = default);
-
-    Task<ServiceResult<IReadOnlyList<MessageDto>>> GetConversationMessagesAsync(
-        Guid conversationId,
-        CancellationToken cancellationToken = default);
+    Task<ConversationDetailDto> CreateConversationAsync(CreateConversationRequest request, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ConversationSummaryDto>> GetConversationsAsync(ConversationStatus? status = null, string? search = null, CancellationToken cancellationToken = default);
+    Task<ConversationDetailDto?> GetConversationByIdAsync(Guid conversationId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<MessageDto>?> GetMessagesAsync(Guid conversationId, CancellationToken cancellationToken = default);
+    Task<ConversationHistoryDto?> GetHistoryAsync(Guid conversationId, CancellationToken cancellationToken = default);
+    Task<ConversationDetailDto> JoinConversationAsync(Guid conversationId, JoinConversationRequest request, CancellationToken cancellationToken = default);
+    Task<MessageDto> SendMessageAsync(Guid conversationId, SendMessageRequest request, CancellationToken cancellationToken = default);
+    Task<ConversationDetailDto> CloseConversationAsync(Guid conversationId, CloseConversationRequest? request, CancellationToken cancellationToken = default);
+    Task<bool> DeleteConversationAsync(Guid conversationId, CancellationToken cancellationToken = default);
+    Task<MessageDto?> AddBotMessageAsync(Guid conversationId, string botName, string content, CancellationToken cancellationToken = default);
 }

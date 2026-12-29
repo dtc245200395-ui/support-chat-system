@@ -1,8 +1,8 @@
 <Solution>
   <Folder Name="/src/">
-    <Project Path="src/SupportChat.Api/SupportChat.Api.csproj" />
     <Project Path="src/SupportChat.Contracts/SupportChat.Contracts.csproj" />
-    <Project Path="src/SupportChat.Data/SupportChat.Data.csproj" />
+    <Project Path="src/SupportChat.Infrastructure/SupportChat.Infrastructure.csproj" />
+    <Project Path="src/SupportChat.Api/SupportChat.Api.csproj" />
     <Project Path="src/SupportChat.HistoryWorker/SupportChat.HistoryWorker.csproj" />
   </Folder>
   <Folder Name="/tests/">

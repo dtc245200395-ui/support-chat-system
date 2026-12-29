@@ -1,37 +1,29 @@
+using SupportChat.Contracts.Enums;
+
 namespace SupportChat.Contracts.Events;
 
-public interface IIntegrationEvent
+public static class EventRoutingKeys
 {
-    Guid EventId { get; }
-    string EventType { get; }
-    DateTime OccurredAt { get; }
-    Guid ConversationId { get; }
+    public const string ConversationCreated = "conversation.created";
+    public const string ConversationJoined = "conversation.joined";
+    public const string MessageSent = "message.sent";
+    public const string ConversationClosed = "conversation.closed";
 }
 
 public sealed record ConversationCreatedEvent(
     Guid EventId,
     Guid ConversationId,
-    string Title,
+    string Subject,
     string CustomerId,
     string CustomerName,
-    DateTime CreatedAt
-) : IIntegrationEvent
-{
-    public string EventType => nameof(ConversationCreatedEvent);
-    public DateTime OccurredAt => CreatedAt;
-}
+    DateTimeOffset OccurredAt);
 
-public sealed record AgentJoinedEvent(
+public sealed record ConversationJoinedEvent(
     Guid EventId,
     Guid ConversationId,
     string AgentId,
     string AgentName,
-    DateTime JoinedAt
-) : IIntegrationEvent
-{
-    public string EventType => nameof(AgentJoinedEvent);
-    public DateTime OccurredAt => JoinedAt;
-}
+    DateTimeOffset OccurredAt);
 
 public sealed record MessageSentEvent(
     Guid EventId,
@@ -39,24 +31,13 @@ public sealed record MessageSentEvent(
     Guid ConversationId,
     string SenderId,
     string SenderName,
-    string SenderRole,
+    ParticipantRole SenderRole,
     string Content,
-    DateTime SentAt
-) : IIntegrationEvent
-{
-    public string EventType => nameof(MessageSentEvent);
-    public DateTime OccurredAt => SentAt;
-}
+    DateTimeOffset OccurredAt);
 
 public sealed record ConversationClosedEvent(
     Guid EventId,
     Guid ConversationId,
     string ClosedBy,
-    string ClosedByRole,
-    string? Reason,
-    DateTime ClosedAt
-) : IIntegrationEvent
-{
-    public string EventType => nameof(ConversationClosedEvent);
-    public DateTime OccurredAt => ClosedAt;
-}
+    string? ResolutionNote,
+    DateTimeOffset OccurredAt);

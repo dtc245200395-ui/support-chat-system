@@ -3,21 +3,21 @@ services:
     image: postgres:16-alpine
     container_name: supportchat-postgres
     environment:
-      POSTGRES_DB: support_chat
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: supportchat
+      POSTGRES_USER: supportchat
+      POSTGRES_PASSWORD: supportchat_password
     ports:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d support_chat"]
+      test: ["CMD-SHELL", "pg_isready -U supportchat -d supportchat"]
       interval: 5s
       timeout: 5s
       retries: 10
 
   rabbitmq:
-    image: rabbitmq:3.13-management-alpine
+    image: rabbitmq:3-management-alpine
     container_name: supportchat-rabbitmq
     environment:
       RABBITMQ_DEFAULT_USER: guest
@@ -25,49 +25,14 @@ services:
     ports:
       - "5672:5672"
       - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
       timeout: 5s
-      retries: 12
-
-  chat-api:
-    build:
-      context: .
-      dockerfile: src/SupportChat.Api/Dockerfile
-    container_name: supportchat-api
-    depends_on:
-      postgres:
-        condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
-    environment:
-      ASPNETCORE_ENVIRONMENT: Production
-      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=support_chat;Username=postgres;Password=postgres
-      RabbitMq__HostName: rabbitmq
-      RabbitMq__Port: 5672
-      RabbitMq__UserName: guest
-      RabbitMq__Password: guest
-    ports:
-      - "5080:8080"
-
-  history-worker:
-    build:
-      context: .
-      dockerfile: src/SupportChat.HistoryWorker/Dockerfile
-    depends_on:
-      postgres:
-        condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
-    environment:
-      DOTNET_ENVIRONMENT: Production
-      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=support_chat;Username=postgres;Password=postgres
-      RabbitMq__HostName: rabbitmq
-      RabbitMq__Port: 5672
-      RabbitMq__UserName: guest
-      RabbitMq__Password: guest
-      RabbitMq__PrefetchCount: 10
+      retries: 10
 
 volumes:
   postgres_data:
+  rabbitmq_data:

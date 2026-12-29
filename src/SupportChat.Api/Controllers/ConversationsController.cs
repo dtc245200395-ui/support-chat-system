@@ -1,9 +1,9 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using SupportChat.Api.Hubs;
-using SupportChat.Api.Models;
 using SupportChat.Api.Services;
-using SupportChat.Data.Enums;
+using SupportChat.Contracts.Dtos;
+using SupportChat.Contracts.Enums;
 
 namespace SupportChat.Api.Controllers;
 
@@ -11,132 +11,189 @@ namespace SupportChat.Api.Controllers;
 [Route("conversations")]
 public sealed class ConversationsController(
     IChatService chatService,
-    IHubContext<ChatHub> hubContext
-) : ControllerBase
+    IAutoReplyService autoReply,
+    IHubContext<ChatHub> hubContext) : ControllerBase
 {
-    /// <summary>
-    /// Tạo phiên hỗ trợ mới với trạng thái ban đầu là Waiting.
-    /// </summary>
     [HttpPost]
     [ProducesResponseType(typeof(ConversationDetailDto), StatusCodes.Status201Created)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> CreateConversation(
+    public async Task<ActionResult<ConversationDetailDto>> Create(
         [FromBody] CreateConversationRequest request,
         CancellationToken cancellationToken)
     {
-        var result = await chatService.CreateConversationAsync(request, cancellationToken);
-        if (!result.IsSuccess || result.Data is null)
+        try
         {
-            return StatusCode(result.StatusCode, new { error = result.ErrorMessage });
+            var created = await chatService.CreateConversationAsync(request, cancellationToken);
+
+            await hubContext.Clients.Group(ChatHub.AgentsLobbyGroup)
+                .SendAsync("ConversationCreated", created, cancellationToken);
+
+            if (!string.IsNullOrWhiteSpace(request.InitialMessage))
+            {
+                autoReply.Queue(created.Id, request.InitialMessage);
+            }
+
+            return CreatedAtAction(nameof(GetById), new { id = created.Id }, created);
         }
-
-        await hubContext.Clients.Group(ChatHub.AgentsLobbyGroup)
-            .SendAsync("ConversationCreated", result.Data, cancellationToken);
-
-        return CreatedAtAction(nameof(GetConversationById), new { id = result.Data.Id }, result.Data);
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
     }
 
-    /// <summary>
-    /// Lấy danh sách các phiên hỗ trợ (hỗ trợ lọc theo trạng thái: Waiting, Active, Closed).
-    /// </summary>
     [HttpGet]
     [ProducesResponseType(typeof(IReadOnlyList<ConversationSummaryDto>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetConversations(
+    public async Task<ActionResult<IReadOnlyList<ConversationSummaryDto>>> GetAll(
         [FromQuery] ConversationStatus? status,
+        [FromQuery] string? search,
         CancellationToken cancellationToken)
     {
-        var conversations = await chatService.GetConversationsAsync(status, cancellationToken);
-        return Ok(conversations);
+        var list = await chatService.GetConversationsAsync(status, search, cancellationToken);
+        return Ok(list);
     }
 
-    /// <summary>
-    /// Lấy chi tiết một phiên hỗ trợ, danh sách người tham gia và thống kê lịch sử.
-    /// </summary>
     [HttpGet("{id:guid}")]
     [ProducesResponseType(typeof(ConversationDetailDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> GetConversationById(
+    public async Task<ActionResult<ConversationDetailDto>> GetById(
         Guid id,
         CancellationToken cancellationToken)
     {
-        var result = await chatService.GetConversationByIdAsync(id, cancellationToken);
-        if (!result.IsSuccess || result.Data is null)
-        {
-            return StatusCode(result.StatusCode, new { error = result.ErrorMessage });
-        }
-
-        return Ok(result.Data);
+        var detail = await chatService.GetConversationByIdAsync(id, cancellationToken);
+        return detail is null ? NotFound(new { error = "Không tìm thấy phiên hỗ trợ." }) : Ok(detail);
     }
 
-    /// <summary>
-    /// Tra cứu lịch sử tin nhắn của một phiên hỗ trợ (do History Worker lưu bất đồng bộ qua RabbitMQ).
-    /// </summary>
     [HttpGet("{id:guid}/messages")]
     [ProducesResponseType(typeof(IReadOnlyList<MessageDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> GetConversationMessages(
+    public async Task<ActionResult<IReadOnlyList<MessageDto>>> GetMessages(
         Guid id,
         CancellationToken cancellationToken)
     {
-        var result = await chatService.GetConversationMessagesAsync(id, cancellationToken);
-        if (!result.IsSuccess || result.Data is null)
-        {
-            return StatusCode(result.StatusCode, new { error = result.ErrorMessage });
-        }
-
-        return Ok(result.Data);
+        var messages = await chatService.GetMessagesAsync(id, cancellationToken);
+        return messages is null ? NotFound(new { error = "Không tìm thấy phiên hỗ trợ." }) : Ok(messages);
     }
 
-    /// <summary>
-    /// Cho phép nhân viên tư vấn tham gia phiên hỗ trợ đang ở trạng thái Waiting -> Active.
-    /// </summary>
+    [HttpGet("{id:guid}/history")]
+    [ProducesResponseType(typeof(ConversationHistoryDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<ConversationHistoryDto>> GetHistory(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        var history = await chatService.GetHistoryAsync(id, cancellationToken);
+        return history is null
+            ? NotFound(new { error = "Lịch sử hội thoại chưa được History Worker cập nhật hoặc phiên không tồn tại." })
+            : Ok(history);
+    }
+
     [HttpPost("{id:guid}/join")]
     [ProducesResponseType(typeof(ConversationDetailDto), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    [ProducesResponseType(StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> JoinConversation(
+    public async Task<ActionResult<ConversationDetailDto>> Join(
         Guid id,
         [FromBody] JoinConversationRequest request,
         CancellationToken cancellationToken)
     {
-        var result = await chatService.JoinConversationAsync(id, request, cancellationToken);
-        if (!result.IsSuccess || result.Data is null)
+        try
         {
-            return StatusCode(result.StatusCode, new { error = result.ErrorMessage });
+            var detail = await chatService.JoinConversationAsync(id, request, cancellationToken);
+
+            await hubContext.Clients.Group(ChatHub.GetConversationGroup(id))
+                .SendAsync("ConversationJoined", detail, cancellationToken);
+
+            await hubContext.Clients.Group(ChatHub.AgentsLobbyGroup)
+                .SendAsync("ConversationUpdated", detail, cancellationToken);
+
+            return Ok(detail);
         }
-
-        await hubContext.Clients.Group(ChatHub.GetConversationGroupName(id))
-            .SendAsync("AgentJoined", result.Data, cancellationToken);
-        await hubContext.Clients.Group(ChatHub.AgentsLobbyGroup)
-            .SendAsync("ConversationUpdated", result.Data, cancellationToken);
-
-        return Ok(result.Data);
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { error = ex.Message });
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
     }
 
-    /// <summary>
-    /// Đóng phiên hỗ trợ (chuyển trạng thái sang Closed) và phát sự kiện kết thúc phiên vào RabbitMQ.
-    /// </summary>
+    [HttpPost("{id:guid}/messages")]
+    [ProducesResponseType(typeof(MessageDto), StatusCodes.Status201Created)]
+    public async Task<ActionResult<MessageDto>> SendMessage(
+        Guid id,
+        [FromBody] SendMessageRequest request,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var message = await chatService.SendMessageAsync(id, request, cancellationToken);
+
+            await hubContext.Clients.Group(ChatHub.GetConversationGroup(id))
+                .SendAsync("ReceiveMessage", message, cancellationToken);
+
+            await hubContext.Clients.Group(ChatHub.AgentsLobbyGroup)
+                .SendAsync("ConversationActivity", new
+                {
+                    conversationId = id,
+                    lastMessagePreview = message.Content.Length > 100 ? message.Content[..97] + "..." : message.Content,
+                    sentAt = message.SentAt,
+                    senderName = message.SenderName,
+                    senderRole = message.SenderRole.ToString()
+                }, cancellationToken);
+
+            if (request.SenderRole == ParticipantRole.Customer)
+            {
+                autoReply.Queue(id, request.Content);
+            }
+
+            return Created($"/conversations/{id}/messages", message);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { error = ex.Message });
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
+    [HttpDelete("{id:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
+    {
+        var deleted = await chatService.DeleteConversationAsync(id, cancellationToken);
+        if (!deleted) return NotFound(new { error = "Không tìm thấy phiên hỗ trợ." });
+
+        await hubContext.Clients.Group(ChatHub.GetConversationGroup(id))
+            .SendAsync("ConversationDeleted", new { id }, cancellationToken);
+        await hubContext.Clients.Group(ChatHub.AgentsLobbyGroup)
+            .SendAsync("ConversationDeleted", new { id }, cancellationToken);
+
+        return NoContent();
+    }
+
     [HttpPost("{id:guid}/close")]
     [ProducesResponseType(typeof(ConversationDetailDto), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    [ProducesResponseType(StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> CloseConversation(
+    public async Task<ActionResult<ConversationDetailDto>> Close(
         Guid id,
         [FromBody] CloseConversationRequest? request,
         CancellationToken cancellationToken)
     {
-        var effectiveRequest = request ?? new CloseConversationRequest("System", "System", "Đóng qua REST API");
-        var result = await chatService.CloseConversationAsync(id, effectiveRequest, cancellationToken);
-        if (!result.IsSuccess || result.Data is null)
+        try
         {
-            return StatusCode(result.StatusCode, new { error = result.ErrorMessage });
+            var closed = await chatService.CloseConversationAsync(id, request, cancellationToken);
+
+            await hubContext.Clients.Group(ChatHub.GetConversationGroup(id))
+                .SendAsync("ConversationClosed", closed, cancellationToken);
+
+            await hubContext.Clients.Group(ChatHub.AgentsLobbyGroup)
+                .SendAsync("ConversationUpdated", closed, cancellationToken);
+
+            return Ok(closed);
         }
-
-        await hubContext.Clients.Group(ChatHub.GetConversationGroupName(id))
-            .SendAsync("ConversationClosed", result.Data, cancellationToken);
-        await hubContext.Clients.Group(ChatHub.AgentsLobbyGroup)
-            .SendAsync("ConversationUpdated", result.Data, cancellationToken);
-
-        return Ok(result.Data);
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { error = ex.Message });
+        }
     }
 }

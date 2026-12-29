@@ -1,9 +1,8 @@
 bin/
 obj/
+data/
 .vs/
 *.user
-*.suo
-*.cache
-TestResults/
-.DS_Store
-Thumbs.db
+*.db
+*.db-shm
+*.db-wal

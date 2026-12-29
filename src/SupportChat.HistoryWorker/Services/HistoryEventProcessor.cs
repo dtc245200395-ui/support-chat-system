@@ -1,253 +1,233 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using SupportChat.Contracts.Enums;
 using SupportChat.Contracts.Events;
-using SupportChat.Data;
-using SupportChat.Data.Entities;
-using SupportChat.Data.Enums;
+using SupportChat.Infrastructure.Entities;
+using SupportChat.Infrastructure.Persistence;
 
 namespace SupportChat.HistoryWorker.Services;
 
 public sealed class HistoryEventProcessor(
     SupportChatDbContext dbContext,
-    ILogger<HistoryEventProcessor> logger
-) : IHistoryEventProcessor
+    ILogger<HistoryEventProcessor> logger)
 {
-    public async Task<bool> ProcessConversationCreatedAsync(
-        ConversationCreatedEvent @event,
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    public async Task ProcessRawEventAsync(
+        string routingKey,
+        string payloadJson,
         CancellationToken cancellationToken = default)
     {
-        if (await IsAlreadyProcessedAsync(@event.EventId, cancellationToken))
+        switch (routingKey)
         {
-            logger.LogWarning("Skipping duplicate {EventType} ({EventId})", @event.EventType, @event.EventId);
-            return false;
+            case EventRoutingKeys.ConversationCreated:
+                var created = JsonSerializer.Deserialize<ConversationCreatedEvent>(payloadJson, JsonOptions);
+                if (created is not null) await HandleCreatedAsync(created, cancellationToken);
+                break;
+
+            case EventRoutingKeys.ConversationJoined:
+                var joined = JsonSerializer.Deserialize<ConversationJoinedEvent>(payloadJson, JsonOptions);
+                if (joined is not null) await HandleJoinedAsync(joined, cancellationToken);
+                break;
+
+            case EventRoutingKeys.MessageSent:
+                var messageSent = JsonSerializer.Deserialize<MessageSentEvent>(payloadJson, JsonOptions);
+                if (messageSent is not null) await HandleMessageSentAsync(messageSent, cancellationToken);
+                break;
+
+            case EventRoutingKeys.ConversationClosed:
+                var closed = JsonSerializer.Deserialize<ConversationClosedEvent>(payloadJson, JsonOptions);
+                if (closed is not null) await HandleClosedAsync(closed, cancellationToken);
+                break;
+
+            default:
+                logger.LogWarning("Unknown routing key received by HistoryWorker: {RoutingKey}", routingKey);
+                break;
         }
-
-        var history = await dbContext.ConversationHistories
-            .FirstOrDefaultAsync(h => h.ConversationId == @event.ConversationId, cancellationToken);
-
-        if (history is null)
-        {
-            dbContext.ConversationHistories.Add(new ConversationHistory
-            {
-                ConversationId = @event.ConversationId,
-                Title = @event.Title,
-                CustomerName = @event.CustomerName,
-                Status = ConversationStatus.Waiting,
-                CreatedAt = @event.CreatedAt,
-                UpdatedAt = DateTime.UtcNow
-            });
-        }
-
-        TrackProcessedEvent(@event);
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        logger.LogInformation("Initialized history record for conversation {ConversationId}", @event.ConversationId);
-        return true;
     }
 
-    public async Task<bool> ProcessAgentJoinedAsync(
-        AgentJoinedEvent @event,
-        CancellationToken cancellationToken = default)
+    public async Task HandleCreatedAsync(ConversationCreatedEvent evt, CancellationToken cancellationToken = default)
     {
-        if (await IsAlreadyProcessedAsync(@event.EventId, cancellationToken))
-        {
-            logger.LogWarning("Skipping duplicate {EventType} ({EventId})", @event.EventType, @event.EventId);
-            return false;
-        }
+        if (await IsAlreadyProcessedAsync(evt.EventId, cancellationToken)) return;
 
-        var history = await GetOrInitializeHistoryAsync(@event.ConversationId, cancellationToken);
+        var history = await dbContext.ConversationHistories
+            .FirstOrDefaultAsync(h => h.ConversationId == evt.ConversationId, cancellationToken);
+
         if (history is null)
         {
-            logger.LogWarning("Conversation {ConversationId} not found while processing AgentJoinedEvent", @event.ConversationId);
-            return false;
+            history = new ConversationHistory
+            {
+                ConversationId = evt.ConversationId,
+                Subject = evt.Subject,
+                CustomerName = evt.CustomerName,
+                Status = ConversationStatus.Waiting,
+                CreatedAt = evt.OccurredAt,
+                LastUpdatedAt = DateTimeOffset.UtcNow
+            };
+            dbContext.ConversationHistories.Add(history);
+        }
+        else
+        {
+            history.Subject = evt.Subject;
+            history.CustomerName = evt.CustomerName;
+            history.LastUpdatedAt = DateTimeOffset.UtcNow;
         }
 
-        history.AgentName = @event.AgentName;
-        history.JoinedAt = @event.JoinedAt;
+        dbContext.ConversationAuditEvents.Add(new ConversationAuditEvent
+        {
+            Id = Guid.NewGuid(),
+            EventId = evt.EventId,
+            ConversationId = evt.ConversationId,
+            EventType = EventRoutingKeys.ConversationCreated,
+            Summary = $"Khách hàng {evt.CustomerName} tạo phiên hỗ trợ: \"{evt.Subject}\"",
+            OccurredAt = evt.OccurredAt,
+            ProcessedAt = DateTimeOffset.UtcNow
+        });
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("HistoryWorker processed {EventType} for conversation {ConversationId}",
+            EventRoutingKeys.ConversationCreated, evt.ConversationId);
+    }
+
+    public async Task HandleJoinedAsync(ConversationJoinedEvent evt, CancellationToken cancellationToken = default)
+    {
+        if (await IsAlreadyProcessedAsync(evt.EventId, cancellationToken)) return;
+
+        var history = await EnsureHistoryAsync(evt.ConversationId, evt.OccurredAt, cancellationToken);
+        history.AgentName = evt.AgentName;
         if (history.Status == ConversationStatus.Waiting)
         {
             history.Status = ConversationStatus.Active;
         }
+        history.LastUpdatedAt = DateTimeOffset.UtcNow;
 
-        history.WaitTimeSeconds = Math.Max(0, Math.Round((@event.JoinedAt - history.CreatedAt).TotalSeconds, 2));
-        history.UpdatedAt = DateTime.UtcNow;
-
-        TrackProcessedEvent(@event);
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        logger.LogInformation(
-            "Updated history for conversation {ConversationId}: Agent {AgentName} joined (wait: {WaitSeconds}s)",
-            @event.ConversationId, @event.AgentName, history.WaitTimeSeconds);
-        return true;
-    }
-
-    public async Task<bool> ProcessMessageSentAsync(
-        MessageSentEvent @event,
-        CancellationToken cancellationToken = default)
-    {
-        if (await IsAlreadyProcessedAsync(@event.EventId, cancellationToken))
+        dbContext.ConversationAuditEvents.Add(new ConversationAuditEvent
         {
-            logger.LogWarning("Skipping duplicate {EventType} ({EventId})", @event.EventType, @event.EventId);
-            return false;
-        }
-
-        var messageExists = await dbContext.Messages
-            .AnyAsync(m => m.Id == @event.MessageId, cancellationToken);
-
-        if (messageExists)
-        {
-            logger.LogWarning("Message {MessageId} already persisted. Marking EventId {EventId} as processed.",
-                @event.MessageId, @event.EventId);
-            TrackProcessedEvent(@event);
-            await dbContext.SaveChangesAsync(cancellationToken);
-            return false;
-        }
-
-        var history = await GetOrInitializeHistoryAsync(@event.ConversationId, cancellationToken);
-        if (history is null)
-        {
-            logger.LogWarning("Conversation {ConversationId} not found while processing MessageSentEvent {MessageId}",
-                @event.ConversationId, @event.MessageId);
-            return false;
-        }
-
-        var role = Enum.TryParse<ParticipantRole>(@event.SenderRole, ignoreCase: true, out var parsedRole)
-            ? parsedRole
-            : ParticipantRole.Customer;
-
-        var now = DateTime.UtcNow;
-
-        dbContext.Messages.Add(new ChatMessage
-        {
-            Id = @event.MessageId,
-            ConversationId = @event.ConversationId,
-            SenderId = @event.SenderId,
-            SenderName = @event.SenderName,
-            SenderRole = role,
-            Content = @event.Content,
-            SentAt = @event.SentAt,
-            PersistedAt = now
+            Id = Guid.NewGuid(),
+            EventId = evt.EventId,
+            ConversationId = evt.ConversationId,
+            EventType = EventRoutingKeys.ConversationJoined,
+            Summary = $"Nhân viên tư vấn {evt.AgentName} đã tham gia phiên hỗ trợ",
+            OccurredAt = evt.OccurredAt,
+            ProcessedAt = DateTimeOffset.UtcNow
         });
 
+        await dbContext.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("HistoryWorker processed {EventType} for conversation {ConversationId}",
+            EventRoutingKeys.ConversationJoined, evt.ConversationId);
+    }
+
+    public async Task HandleMessageSentAsync(MessageSentEvent evt, CancellationToken cancellationToken = default)
+    {
+        if (await IsAlreadyProcessedAsync(evt.EventId, cancellationToken)) return;
+
+        var history = await EnsureHistoryAsync(evt.ConversationId, evt.OccurredAt, cancellationToken);
         history.TotalMessages += 1;
-        if (role == ParticipantRole.Agent)
+
+        if (evt.SenderRole == ParticipantRole.Customer)
         {
-            history.AgentMessageCount += 1;
+            history.CustomerMessages += 1;
         }
-        else if (role == ParticipantRole.Customer)
+        else if (evt.SenderRole == ParticipantRole.Agent)
         {
-            history.CustomerMessageCount += 1;
-        }
+            history.AgentMessages += 1;
+            history.AgentName ??= evt.SenderName;
+            if (history.Status == ConversationStatus.Waiting)
+            {
+                history.Status = ConversationStatus.Active;
+            }
 
-        if (history.FirstMessageAt is null || @event.SentAt < history.FirstMessageAt)
-        {
-            history.FirstMessageAt = @event.SentAt;
-        }
-
-        if (history.LastMessageAt is null || @event.SentAt >= history.LastMessageAt)
-        {
-            history.LastMessageAt = @event.SentAt;
-            history.LastMessagePreview = @event.Content.Length > 200
-                ? string.Concat(@event.Content.AsSpan(0, 197), "...")
-                : @event.Content;
-        }
-
-        history.UpdatedAt = now;
-
-        TrackProcessedEvent(@event);
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        logger.LogInformation(
-            "Persisted message {MessageId} for conversation {ConversationId} (total messages: {Total})",
-            @event.MessageId, @event.ConversationId, history.TotalMessages);
-        return true;
-    }
-
-    public async Task<bool> ProcessConversationClosedAsync(
-        ConversationClosedEvent @event,
-        CancellationToken cancellationToken = default)
-    {
-        if (await IsAlreadyProcessedAsync(@event.EventId, cancellationToken))
-        {
-            logger.LogWarning("Skipping duplicate {EventType} ({EventId})", @event.EventType, @event.EventId);
-            return false;
+            if (history.FirstAgentMessageAt is null)
+            {
+                history.FirstAgentMessageAt = evt.OccurredAt;
+                history.FirstResponseSeconds = Math.Max(0, Math.Round((evt.OccurredAt - history.CreatedAt).TotalSeconds, 1));
+            }
         }
 
-        var history = await GetOrInitializeHistoryAsync(@event.ConversationId, cancellationToken);
-        if (history is null)
+        history.LastMessagePreview = evt.Content.Length <= 180 ? evt.Content : evt.Content[..177] + "...";
+        history.LastUpdatedAt = DateTimeOffset.UtcNow;
+
+        dbContext.ConversationAuditEvents.Add(new ConversationAuditEvent
         {
-            logger.LogWarning("Conversation {ConversationId} not found while processing ConversationClosedEvent",
-                @event.ConversationId);
-            return false;
-        }
-
-        history.Status = ConversationStatus.Closed;
-        history.ClosedAt = @event.ClosedAt;
-        history.ClosedBy = $"{@event.ClosedBy} ({@event.ClosedByRole})";
-        history.CloseReason = @event.Reason;
-        history.DurationSeconds = Math.Max(0, Math.Round((@event.ClosedAt - history.CreatedAt).TotalSeconds, 2));
-        history.UpdatedAt = DateTime.UtcNow;
-
-        TrackProcessedEvent(@event);
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        logger.LogInformation(
-            "Finalized conversation history {ConversationId}: ClosedAt={ClosedAt}, Duration={Duration}s, TotalMessages={Total}",
-            @event.ConversationId, @event.ClosedAt, history.DurationSeconds, history.TotalMessages);
-        return true;
-    }
-
-    private Task<bool> IsAlreadyProcessedAsync(Guid eventId, CancellationToken cancellationToken)
-    {
-        return dbContext.ProcessedEvents.AnyAsync(e => e.EventId == eventId, cancellationToken);
-    }
-
-    private void TrackProcessedEvent(IIntegrationEvent @event)
-    {
-        dbContext.ProcessedEvents.Add(new ProcessedEvent
-        {
-            EventId = @event.EventId,
-            EventType = @event.EventType,
-            ConversationId = @event.ConversationId,
-            ProcessedAt = DateTime.UtcNow
+            Id = Guid.NewGuid(),
+            EventId = evt.EventId,
+            ConversationId = evt.ConversationId,
+            EventType = EventRoutingKeys.MessageSent,
+            Summary = $"[{evt.SenderRole}] {evt.SenderName}: {Truncate(evt.Content, 120)}",
+            OccurredAt = evt.OccurredAt,
+            ProcessedAt = DateTimeOffset.UtcNow
         });
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("HistoryWorker processed {EventType} for conversation {ConversationId} (total={Total})",
+            EventRoutingKeys.MessageSent, evt.ConversationId, history.TotalMessages);
     }
 
-    private async Task<ConversationHistory?> GetOrInitializeHistoryAsync(
+    public async Task HandleClosedAsync(ConversationClosedEvent evt, CancellationToken cancellationToken = default)
+    {
+        if (await IsAlreadyProcessedAsync(evt.EventId, cancellationToken)) return;
+
+        var history = await EnsureHistoryAsync(evt.ConversationId, evt.OccurredAt, cancellationToken);
+        history.Status = ConversationStatus.Closed;
+        history.ClosedAt = evt.OccurredAt;
+        history.DurationSeconds = Math.Max(0, Math.Round((evt.OccurredAt - history.CreatedAt).TotalSeconds, 1));
+        history.LastUpdatedAt = DateTimeOffset.UtcNow;
+
+        var noteText = string.IsNullOrWhiteSpace(evt.ResolutionNote)
+            ? string.Empty
+            : $" (Ghi chú: {Truncate(evt.ResolutionNote, 150)})";
+
+        dbContext.ConversationAuditEvents.Add(new ConversationAuditEvent
+        {
+            Id = Guid.NewGuid(),
+            EventId = evt.EventId,
+            ConversationId = evt.ConversationId,
+            EventType = EventRoutingKeys.ConversationClosed,
+            Summary = $"Phiên hỗ trợ đã đóng bởi {evt.ClosedBy}{noteText}",
+            OccurredAt = evt.OccurredAt,
+            ProcessedAt = DateTimeOffset.UtcNow
+        });
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("HistoryWorker processed {EventType} for conversation {ConversationId} (duration={Duration}s)",
+            EventRoutingKeys.ConversationClosed, evt.ConversationId, history.DurationSeconds);
+    }
+
+    private async Task<bool> IsAlreadyProcessedAsync(Guid eventId, CancellationToken cancellationToken) =>
+        await dbContext.ConversationAuditEvents.AnyAsync(e => e.EventId == eventId, cancellationToken);
+
+    private async Task<ConversationHistory> EnsureHistoryAsync(
         Guid conversationId,
+        DateTimeOffset fallbackCreatedAt,
         CancellationToken cancellationToken)
     {
         var history = await dbContext.ConversationHistories
             .FirstOrDefaultAsync(h => h.ConversationId == conversationId, cancellationToken);
 
-        if (history is not null)
-        {
-            return history;
-        }
+        if (history is not null) return history;
 
-        var conversation = await dbContext.Conversations
+        var conv = await dbContext.Conversations
             .AsNoTracking()
+            .Include(c => c.Participants)
             .FirstOrDefaultAsync(c => c.Id == conversationId, cancellationToken);
 
-        if (conversation is null)
-        {
-            return null;
-        }
+        var customer = conv?.Participants.FirstOrDefault(p => p.Role == ParticipantRole.Customer);
+        var agent = conv?.Participants.FirstOrDefault(p => p.Role == ParticipantRole.Agent);
 
         history = new ConversationHistory
         {
-            ConversationId = conversation.Id,
-            Title = conversation.Title,
-            CustomerName = conversation.CustomerName,
-            AgentName = conversation.AgentName,
-            Status = conversation.Status,
-            CreatedAt = conversation.CreatedAt,
-            JoinedAt = conversation.JoinedAt,
-            ClosedAt = conversation.ClosedAt,
-            CloseReason = conversation.CloseReason,
-            UpdatedAt = DateTime.UtcNow
+            ConversationId = conversationId,
+            Subject = conv?.Subject ?? "Phiên hỗ trợ",
+            CustomerName = customer?.DisplayName ?? "Khách hàng",
+            AgentName = agent?.DisplayName,
+            Status = conv?.Status ?? ConversationStatus.Waiting,
+            CreatedAt = conv?.CreatedAt ?? fallbackCreatedAt,
+            LastUpdatedAt = DateTimeOffset.UtcNow
         };
-
         dbContext.ConversationHistories.Add(history);
         return history;
     }
+
+    private static string Truncate(string value, int maxLength) =>
+        value.Length <= maxLength ? value : string.Concat(value.AsSpan(0, maxLength - 3), "...");
 }
