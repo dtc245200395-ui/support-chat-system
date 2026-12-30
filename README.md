@@ -8,11 +8,10 @@ Hệ thống cho phép khách hàng tạo phiên hỗ trợ, trao đổi trực 
 
 Mục tiêu của dự án là thực hành các công nghệ và mô hình giao tiếp thường gặp trong hệ thống phân tán.
 
-**Thực hiện:**
-- **Sinh viên:** Đỗ Quang Hưng
-- **Mã SV:** DTC245200395
-- **Lớp:** CNTTK23A
-- **GitHub:** https://github.com/dtc245200395-ui/support-chat-system.git
+Thực hiện
+  Sinh viên: Đỗ Quang Hưng
+  Mã SV: DTC245200395
+  Lớp: CNTTK23A
 
 ## 2. Kiến trúc hệ thống
 
