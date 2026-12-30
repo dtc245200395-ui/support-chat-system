@@ -1,8 +1,20 @@
 # SupportChat — Hệ thống Chat Hỗ trợ Trực tuyến (Đề tài 16)
 
-Hệ thống chat hỗ trợ trực tuyến giữa khách hàng và nhân viên tư vấn sử dụng **ASP.NET Core (.NET 10)**, **SignalR**, **RabbitMQ**, **Worker Service**, và **PostgreSQL** (kèm cơ chế tự động dự phòng cục bộ khi Docker chưa bật).
+## 1. Giới thiệu
 
-## Kiến trúc hệ thống
+**SupportChat** là dự án xây dựng **Hệ thống chat hỗ trợ trực tuyến** theo kiến trúc ứng dụng phân tán, phục vụ học tập môn **Phát triển ứng dụng phân tán**.
+
+Hệ thống cho phép khách hàng tạo phiên hỗ trợ, trao đổi trực tiếp theo thời gian thực với nhân viên tư vấn và theo dõi lịch sử, thống kê hội thoại. Các dịch vụ giao tiếp với nhau thông qua **ASP.NET Core (.NET 10)**, **REST API**, **SignalR**, **RabbitMQ**, **Worker Service** và **PostgreSQL** (kèm cơ chế tự động dự phòng cục bộ khi Docker chưa bật).
+
+Mục tiêu của dự án là thực hành các công nghệ và mô hình giao tiếp thường gặp trong hệ thống phân tán.
+
+**Thực hiện:**
+- **Sinh viên:** Đỗ Quang Hưng
+- **Mã SV:** DTC245200395
+- **Lớp:** CNTTK23A
+- **GitHub:** https://github.com/dtc245200395-ui/support-chat-system.git
+
+## 2. Kiến trúc hệ thống
 
 ```text
 Customer Client  <──SignalR (/hubs/chat)──>  Agent Client
@@ -17,7 +29,7 @@ Customer Client  <──SignalR (/hubs/chat)──>  Agent Client
                SupportChat.HistoryWorker ──────► Lưu lịch sử, thống kê & Audit Trail
 ```
 
-## REST API chính
+## 3. REST API chính
 
 | Method | Endpoint | Mô tả |
 |---|---|---|
@@ -30,7 +42,7 @@ Customer Client  <──SignalR (/hubs/chat)──>  Agent Client
 | `POST` | `/conversations/{id}/close` | Đóng phiên (`Closed`) và phát sự kiện kết thúc |
 | `GET` | `/conversations/{id}/history` | Tra cứu thống kê & audit trail do History Worker xử lý |
 
-## Chạy dự án
+## 4. Chạy dự án
 
 ### 1. Chạy hạ tầng PostgreSQL & RabbitMQ (khuyến nghị khi đã bật Docker Desktop)
 ```powershell
